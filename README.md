@@ -22,7 +22,7 @@
 - **游戏内可视化设置面板（`Insert`）**：支持在游戏内实时调节颜色、样式、实时程度与布局，变更经 350 ms 防抖后（或关闭设置面板／卸载时）自动写入 `xy-speed.ini`。打开面板期间可直接用左键拖动速度文字。
 - **便捷调色与 5 套预设**：提供 `Classic Legacy`、`Accel / Decel`、`Speed Tiers`、`Minimal Recording`、`High-Contrast Broadcast` 一键预设，支持 `Solid`（纯色）、`Delta`（按加减速阈值着色）与 `Threshold`（4 档速度阈值，支持离散或平滑 RGB 渐变）三种模式。
 - **视觉细节增强**：支持整体透明度、阴影（偏移／透明度／颜色）、8 向字体描边（粗细／透明度／颜色）以及圆角背景胶囊条（颜色／透明度／边距／圆角）。
-- **本地与观战实时程度调节**：新增 `LocalSmoothingMs`（本地 EMA 平滑）、`SpectatorWindowMs`（观战路程采样窗口，默认 `120 ms`，`0` 为逐包即时）与 `SpectatorSmoothingMs`（观战后置 EMA 平滑），并提供 `Legacy Raw` / `Crisp` / `Smooth` / `Cinematic` 一键响应预设。
+- **本地与观战实时程度调节**：支持独立调节本地显示平滑（`LocalSmoothingMs`）、观战采样窗口（`SpectatorWindowMs`，默认 `120 ms`，`0` 为逐包即时）与观战后置平滑（`SpectatorSmoothingMs`），数值越小越跟手、越大越稳抗抖，内置 `原版原始 / 跟手 / 顺滑 / 录屏电影感` 一键手感预设。
 - **实用信息与预览**：支持峰值速度副标签（`ShowPeak` / `PeakHoldSeconds`）、紧凑加减速三角指示（`TrendIndicator`）、可选隐藏 `" u/s"` 单位（`ShowUnit`）、左／中／右水平对齐（`Alignment`）及快捷定位按钮，并在设置面板内提供不影响真实速度与峰值历史的瞬时速度预览（`Enable Preview Speed` / `Auto-Sweep Speed`）。
 - **向后兼容**：仅包含 `X`、`Y`、`FontSize`、`Decimals` 四项的旧版 `xy-speed.ini` 可无报错直接加载，未配置的新增项严格沿用 0.1.10 原版默认手感与外观；`F8` 快速拖动仅写回 `X`/`Y`，不会覆盖手改设置。
 
@@ -45,25 +45,65 @@
 
 位置调整与设置界面会唤出游戏菜单释放鼠标；服务器仍继续运行，请先在安全位置站稳。切出游戏失焦时会自动结束编辑状态、恢复窗口消息并保留菜单。
 
-## `xy-speed.ini` 配置摘要（`[HUD]`）
+## `xy-speed.ini` 配置说明（`[HUD]`）
 
-| 分类 | 配置项 | 默认值 | 说明 |
+> 💡 日常推荐直接在游戏内按 **`Insert`** 使用可视化面板实时调节并自动保存；以下表格供手动编辑 `xy-speed.ini` 时查阅（修改后按 **`F9`** 立即生效）。完整默认模板见 [`packaging/xy-speed.ini`](packaging/xy-speed.ini)。
+
+### 基础布局与语言
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `Language` | `zh` | 界面语言：`zh` 中文（默认） / `en` 英文 |
+| `X` / `Y` | `0.50` / `0.72` | 速度文字在屏幕上的相对位置（`0.0` ~ `1.0`） |
+| `FontSize` | `32` | 速度文字字号（`12` ~ `96` px） |
+| `Decimals` | `2` | 显示的小数位数（`0` / `1` / `2`） |
+| `Alignment` | `0` | 水平对齐方式：`0` 居中、`1` 左对齐、`2` 右对齐 |
+| `ShowUnit` | `1` | 是否在速度后显示 `u/s` 单位：`1` 显示、`0` 隐藏 |
+
+### 配色与速度变色
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `ColorMode` | `1` | 着色模式：`0` 纯色、`1` 按加减速变色、`2` 按速度阈值分档变色 |
+| `TextAlpha` | `1.0` | 主文字整体不透明度（`0.05` ~ `1.0`） |
+| `BaseColor` | `FFFFFF` | 基础色 / 平速稳态色 / 低于 1 档时的颜色（6 位十六进制 `RRGGBB`） |
+| `AccelColor` / `DecelColor` | `FFFFFF` / `FF5050` | 加减速模式下的加速颜色 / 减速颜色 |
+| `AccelThreshold` / `DecelThreshold` | `1.0` / `1.0` | 加减速触发阈值（`0` ~ `500 u/s`），单 tick 速度变化达到阈值才变色 |
+| `Tier1Speed` / `Tier2Speed` / `Tier3Speed` | `250` / `450` / `800` | 速度分档模式下的 1 / 2 / 3 档速度起点（`u/s`） |
+| `Tier1Color` / `Tier2Color` / `Tier3Color` | `5CE1E6` / `7CFF6B` / `FFB84D` | 对应 1 / 2 / 3 档的颜色（青 / 绿 / 橙） |
+| `ThresholdBlend` | `0` | 分档过渡方式：`0` 达到档位直接跳色、`1` 档位间平滑渐变 |
+
+### 阴影、描边与背景条
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `ShadowEnabled` | `1` | 是否开启文字投影阴影（`1` 开启、`0` 关闭） |
+| `ShadowOffset` / `ShadowAlpha` / `ShadowColor` | `2.0` / `0.902` / `000000` | 阴影偏移像素（`0.5` ~ `6.0`）、不透明度与颜色 |
+| `OutlineEnabled` | `0` | 是否开启 8 方向文字描边（`1` 开启、`0` 关闭） |
+| `OutlineThickness` / `OutlineAlpha` / `OutlineColor` | `1.0` / `0.90` / `000000` | 描边粗细（`1.0` ~ `3.0` px）、不透明度与颜色 |
+| `BgEnabled` | `0` | 是否开启文字后方的半透明圆角背景条（`1` 开启、`0` 关闭） |
+| `BgColor` / `BgAlpha` | `0C121C` / `0.55` | 背景条颜色与不透明度（`0.0` ~ `1.0`） |
+| `BgPaddingX` / `BgPaddingY` / `BgRounding` | `12` / `6` / `6` | 背景条水平内边距、垂直内边距与圆角半径（px） |
+
+### 实时程度与平滑（本地 & 观战）
+
+> 数值越小越**实时跟手**，数值越大数字跳动越**平稳顺滑**（适合录屏剪辑）。
+
+| 配置项 | 默认值 | 范围 | 说明 |
 | --- | --- | --- | --- |
-| 语言 | `Language` | `zh` | 界面语言：`zh` 中文（默认）/ `en` 英文 |
-| 布局 | `X`, `Y` | `0.50`, `0.72` | 相对屏幕位置（`0.0..1.0`） |
-| 布局 | `FontSize`, `Decimals` | `32`, `2` | 字号（`12..96`）、小数位数（`0..2`） |
-| 布局 | `Alignment`, `ShowUnit` | `0`, `1` | 对齐（`0` 居中 / `1` 左 / `2` 右）、显示 `" u/s"`（`0`/`1`） |
-| 配色 | `ColorMode`, `TextAlpha` | `1`, `1.0` | 模式（`0` 纯色 / `1` 加减速 / `2` 速度阈值）、透明度（`0.05..1.0`） |
-| 配色 | `BaseColor`, `AccelColor`, `DecelColor` | `FFFFFF`, `FFFFFF`, `FF5050` | 稳态／加速／减速 RGB 十六进制颜色 |
-| 配色 | `AccelThreshold`, `DecelThreshold` | `1.0`, `1.0` | Delta 模式触发阈值（`0..500 u/s`） |
-| 配色 | `Tier1Speed`..`Tier3Speed`, `Tier1Color`..`Tier3Color`, `ThresholdBlend` | `250`/`450`/`800`, `5CE1E6`/`7CFF6B`/`FFB84D`, `0` | Threshold 模式 3 档起点、颜色及是否平滑插值 |
-| 样式 | `ShadowEnabled`, `ShadowOffset`, `ShadowAlpha`, `ShadowColor` | `1`, `2.0`, `0.902`, `000000` | 投影开关、偏移、透明度与颜色 |
-| 样式 | `OutlineEnabled`, `OutlineThickness`, `OutlineAlpha`, `OutlineColor` | `0`, `1.0`, `0.90`, `000000` | 8 向描边开关、粗细（`1..3`）、透明度与颜色 |
-| 样式 | `BgEnabled`, `BgColor`, `BgAlpha`, `BgPaddingX`, `BgPaddingY`, `BgRounding` | `0`, `0C121C`, `0.55`, `12`, `6`, `6` | 背景胶囊条开关、颜色、透明度、边距与圆角 |
-| 平滑 | `LocalSmoothingMs`, `SpectatorWindowMs`, `SpectatorSmoothingMs` | `0.0`, `120.0`, `0.0` | 本地 EMA 平滑、观战路程窗口、观战后置 EMA（`0..500 ms`） |
-| 扩展 | `ShowPeak`, `PeakHoldSeconds`, `TrendIndicator` | `0`, `3.0`, `0` | 峰值副标签、峰值保持秒数（`0` 持续）、加减速三角指示 |
+| `LocalSmoothingMs` | `0.0` | `0` ~ `500 ms` | **本地游玩平滑度**：`0` 表示逐 tick 原始即时读数（零延迟，适合练身法/测速）；调大（如 `40` ~ `160 ms`）可柔化数字跳动 |
+| `SpectatorWindowMs` | `120.0` | `0` ~ `500 ms` | **观战采样时间窗**：观战估算他人速度时统计位移的时间长度；`0` 为按每个网络包即时刷新，默认 `120 ms` 兼顾准确与抗高延迟抖动，高 ping 服可适当调大（如 `150` ~ `250 ms`） |
+| `SpectatorSmoothingMs` | `0.0` | `0` ~ `500 ms` | **观战后置平滑度**：对观战算出的速度再做一层平滑滤波；`0` 关闭，调大可让观战录屏数字过渡更丝滑 |
 
-完整默认配置见 `packaging/xy-speed.ini`。支持 Windows x64、CS:S build **11003710**、D3D9 与游戏自带的 Vulkan／DXVK 渲染路径。不支持 CS2 或 32 位 CS:S，不保证适配其他客户端修改或第三方渲染包装层，也不承诺 VAC 安全性。
+### 实用扩展
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `ShowPeak` | `0` | 是否在主速度下方显示峰值速度副标签 `PEAK`（`1` 开启、`0` 关闭） |
+| `PeakHoldSeconds` | `3.0` | 峰值保持秒数（`0` ~ `30` 秒；设为 `0` 表示常驻直到手动重置或切目标/死亡） |
+| `TrendIndicator` | `0` | 是否在速度右侧显示加减速小三角指示（`1` 开启、`0` 关闭） |
+
+支持 Windows x64、CS:S build **11003710**、D3D9 与游戏自带的 Vulkan／DXVK 渲染路径。不支持 CS2 或 32 位 CS:S，不保证适配其他客户端修改或第三方渲染包装层，也不承诺 VAC 安全性。
 
 ## 构建、测试与打包
 
