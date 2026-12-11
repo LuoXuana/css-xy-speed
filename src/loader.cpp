@@ -32,7 +32,7 @@ int wmain(int argc,wchar_t** argv){
     if(wait!=WAIT_OBJECT_0){std::wcerr<<L"Load still pending; path allocation retained until process exits. Do not retry blindly.\n";return 1;}
     if(!RemoteBase(pid,dll.filename().wstring())){std::wcerr<<L"DLL did not remain loaded; inspect the DLL log\n";return 1;}
 
-    std::wcout<<L"Loaded "<<dll<<L" into CS:S PID "<<pid<<L". F8 positions HUD; Shift+F8 toggles HUD; F9 reloads INI; F11 unloads. Check xy-speed.log for READY.\n";
+    std::wcout<<L"Loaded "<<dll<<L" into CS:S PID "<<pid<<L". Insert opens settings; F8 positions HUD; Shift+F8 toggles HUD; F9 reloads INI; F11 unloads. Check xy-speed.log for READY.\n";
 
     return 0;
 }

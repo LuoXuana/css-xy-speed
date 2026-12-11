@@ -24,7 +24,7 @@ try {
     }
     if (-not $hudReady) { throw 'HUD readiness not confirmed. Check xy-speed.log before retrying.' }
     Write-Host 'XY Speed is ready. Return to CS:S.' -ForegroundColor Green
-    Write-Host 'F8: drag position | Shift+F8: show/hide | F9: reload INI | F11: unload'
+    Write-Host 'Insert: settings | F8: drag position | Shift+F8: show/hide | F9: reload INI | F11: unload'
     Write-Host 'Only horizontal speed is displayed. Your controls and sensitivity are unchanged.'
     exit 0
 } catch {

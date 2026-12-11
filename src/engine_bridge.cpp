@@ -1,4 +1,5 @@
 #include "engine_bridge.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -59,8 +60,15 @@ struct RecvTable {
 struct ClientClass {
     void *create,*event; const char* name; RecvTable* table; ClientClass* next; int id; std::byte pad[4];
 };
+// VClientEntityList003 takes CBaseHandle by value. The SDK type has a
+// user-defined copy constructor, which is significant to the MSVC ABI.
+struct EntityHandle {
+    std::uint32_t value;
+    explicit EntityHandle(std::uint32_t bits):value(bits) {}
+    EntityHandle(const EntityHandle& other):value(other.value) {}
+};
 static_assert(sizeof(RecvProp)==96 && offsetof(RecvProp,offset)==72 && sizeof(RecvTable)==40 && sizeof(ClientClass)==48);
-void Walk(RecvTable* table,int base,std::unordered_map<std::string,int>& fields,std::set<RecvTable*>& stack,int depth=0) {
+void Walk(RecvTable* table,int base,std::unordered_map<std::string,int>& fields,std::set<RecvTable*>& stack,int depth=0,bool nonLocal=false) {
     if (!table || depth>16 || !Readable(table,sizeof(*table)) || stack.contains(table)) return;
     const int count=Read<int>(&table->count);
     auto props=Read<RecvProp*>(&table->props);
@@ -71,14 +79,16 @@ void Walk(RecvTable* table,int base,std::unordered_map<std::string,int>& fields,
         if (!Readable(prop.name,1) || prop.offset<0 || prop.offset>0x20000) continue;
         char name[256]{};
         for (int n=0;n<255;++n) { name[n]=Read<char>(prop.name+n); if (!name[n]) break; }
-        if (prop.table) Walk(prop.table,base+prop.offset,fields,stack,depth+1);
+        if (prop.table) Walk(prop.table,base+prop.offset,fields,stack,depth+1,std::strcmp(name,"csnonlocaldata")==0);
+        if (nonLocal && std::strcmp(name,"m_vecOrigin")==0)
+            fields.try_emplace("csnonlocaldata.m_vecOrigin",base+prop.offset);
         fields.try_emplace(name,base+prop.offset);
     }
     stack.erase(table);
 }
 }
 bool Engine::Initialize(std::string& error) {
-    initialized_=false; offsets_.clear();
+    initialized_=false; offsets_.clear(); playerClass_=nullptr; observer_={};
     const auto module=GetModuleHandleW(L"client.dll");
     wchar_t clientPath[32768]{};
     if (!module || !GetModuleFileNameW(module,clientPath,32768)) {
@@ -114,7 +124,10 @@ bool Engine::Initialize(std::string& error) {
         const auto row=Read<ClientClass>(cls);
         char name[128]{};
         for (int n=0;row.name && n<127;++n) { name[n]=Read<char>(row.name+n); if(!name[n]) break; }
-        if (std::strcmp(name,"CCSPlayer")==0) { std::set<RecvTable*> stack; Walk(row.table,0,offsets_,stack); break; }
+        if (std::strcmp(name,"CCSPlayer")==0) {
+            playerClass_=cls;
+            std::set<RecvTable*> stack; Walk(row.table,0,offsets_,stack); break;
+        }
         cls=row.next;
     }
     for (const char* property:{"m_vecVelocity[0]","m_iHealth","m_lifeState","m_nTickBase"}) if (!offsets_.contains(property)) {
@@ -122,21 +135,108 @@ bool Engine::Initialize(std::string& error) {
     }
     initialized_=true; error.clear(); return true;
 }
-bool Engine::ReadPlayer(PlayerState& state,int& health) {
-    if (!initialized_) return false;
+SpeedReading ObserverSpeed::Update(const ObserverPosition& current, ULONGLONG now) {
+    return Update(current, now, 0.12);
+}
+SpeedReading ObserverSpeed::Update(const ObserverPosition& current, ULONGLONG now, double windowSeconds) {
+    if (current.target==noObserverTarget || !std::isfinite(current.simulationTime) || current.simulationTime<0 ||
+        !std::isfinite(current.origin.x) || !std::isfinite(current.origin.y)) {
+        *this={};
+        return {};
+    }
+    const double sanitizedWindow=(!std::isfinite(windowSeconds) || windowSeconds<0.0)?0.0:std::min(windowSeconds,0.5);
+    const bool sameTrack=current.target==previous_.target && current.interpolationFrame==previous_.interpolationFrame;
+    const double elapsed=static_cast<double>(current.simulationTime)-previous_.simulationTime;
+    const bool fresh=now>=receivedAt_ && now-receivedAt_<=500;
+    if (sameTrack && elapsed==0) return fresh?cached_:SpeedReading{};
+    const double time=current.simulationTime;
+    if (!sameTrack || !fresh || elapsed<=0 || elapsed>0.5) {
+        cached_={};
+        windowStart_=lastMovement_=time;
+        distance_=0;
+    } else {
+        const double dx=static_cast<double>(current.origin.x)-previous_.origin.x;
+        const double dy=static_cast<double>(current.origin.y)-previous_.origin.y;
+        const double travel=std::hypot(dx,dy);
+        if (sanitizedWindow==0.0) {
+            const float speed=travel==0.0?0.f:static_cast<float>(travel/elapsed);
+            cached_=std::isfinite(speed)?SpeedReading{speed,time,current.target,now}:SpeedReading{};
+            windowStart_=lastMovement_=time;
+            distance_=0;
+        } else {
+            distance_+=travel;
+            if (travel>0) lastMovement_=time;
+            // An unchanged position can precede a catch-up packet. Close a moving
+            // window on a position update; require a full quiet window to show zero.
+            if (time-lastMovement_>=sanitizedWindow) {
+                cached_={0.f,time,current.target,now};
+                windowStart_=time;
+                distance_=0;
+            } else if (travel>0 && time-windowStart_>=sanitizedWindow) {
+                float speed=static_cast<float>(distance_/(time-windowStart_));
+                if (cached_.xy>0 && std::abs(speed-cached_.xy)<0.5f) speed=cached_.xy;
+                cached_=std::isfinite(speed)?SpeedReading{speed,time,current.target,now}:SpeedReading{};
+                windowStart_=time;
+                distance_=0;
+            }
+            if (cached_.step>=0) cached_.receivedAt=now;
+        }
+    }
+    previous_=current;
+    receivedAt_=now;
+    return cached_;
+}
+bool Engine::ReadObserverPosition(const std::byte* viewer,ObserverPosition& position) const {
+    const auto target=offsets_.find("m_hObserverTarget");
+    const auto origin=offsets_.find("csnonlocaldata.m_vecOrigin");
+    const auto time=offsets_.find("m_flSimulationTime");
+    if (target==offsets_.end() || origin==offsets_.end() || time==offsets_.end()) return false;
+    position.target=Read<std::uint32_t>(viewer+target->second,noObserverTarget);
+    if (!position.target || position.target==noObserverTarget) return false;
+
+    // Resolve only the current camera target, including its entity serial.
+    // These methods are from the Source SDK's IClientEntityList and IClientNetworkable.
+    const auto fromHandle=Slot<void*(*)(void*,EntityHandle)>(entities_,1);
+    auto networkable=fromHandle?fromHandle(entities_,EntityHandle(position.target)):nullptr;
+    if (!networkable) return false;
+    const auto clientClass=Slot<ClientClass*(*)(void*)>(networkable,2);
+    const auto isDormant=Slot<bool(*)(void*)>(networkable,8);
+    const auto dataTableBase=Slot<std::byte*(*)(void*)>(networkable,11);
+    if (!clientClass || !isDormant || !dataTableBase || clientClass(networkable)!=playerClass_ || isDormant(networkable))
+        return false;
+    const auto base=dataTableBase(networkable);
+    if (!base || base==viewer || Read<std::uint8_t>(base+offsets_.at("m_lifeState"),255)!=0) return false;
+    position.origin=Read<Vec3>(base+origin->second,{NAN,NAN,NAN});
+    position.simulationTime=Read<float>(base+time->second,-1);
+    const auto frame=offsets_.find("m_ubInterpolationFrame");
+    if (frame!=offsets_.end()) position.interpolationFrame=Read<std::uint8_t>(base+frame->second);
+    return true;
+}
+SpeedReading Engine::ReadSpeed(ULONGLONG now, double observerWindowSeconds) {
+    if (!initialized_) return {};
+    SpeedReading local;
     const auto inGame=Slot<bool(*)(void*)>(engine_,26);
-    if (!inGame || !inGame(engine_)) return false;
     const auto localIndex=Slot<int(*)(void*)>(engine_,12);
-    const auto getEntity=Slot<void*(*)(void*,int)>(entities_,3);
-    if (!localIndex || !getEntity) return false;
-    auto player=static_cast<std::byte*>(getEntity(entities_,localIndex(engine_)));
-    if (!player) return false;
-    state.velocity=Read<Vec3>(player+offsets_.at("m_vecVelocity[0]"),{NAN,NAN,NAN});
-    state.tickBase=Read<int>(player+offsets_.at("m_nTickBase"),-1);
-    health=Read<int>(player+offsets_.at("m_iHealth"));
-    const auto life=Read<std::uint8_t>(player+offsets_.at("m_lifeState"),255);
-    return life==0 && health>0 && health<100000 && state.tickBase>=0 && std::isfinite(state.velocity.x) &&
-        std::isfinite(state.velocity.y) && std::isfinite(state.velocity.z);
+    const auto getEntity=Slot<std::byte*(*)(void*,int)>(entities_,3);
+    const auto player=(inGame && localIndex && getEntity && inGame(engine_))
+        ?getEntity(entities_,localIndex(engine_)):nullptr;
+    if (player) {
+        const auto field=offsets_.find("m_iObserverMode");
+        const int mode=field!=offsets_.end()?Read<int>(player+field->second,-1):0;
+        if (mode==4 || mode==5) { // Source OBS_MODE_IN_EYE / OBS_MODE_CHASE.
+            ObserverPosition position;
+            if (ReadObserverPosition(player,position)) return observer_.Update(position,now,observerWindowSeconds);
+        } else if (mode==0 && Read<std::uint8_t>(player+offsets_.at("m_lifeState"),255)==0) {
+            const int health=Read<int>(player+offsets_.at("m_iHealth"));
+            const auto velocity=Read<Vec3>(player+offsets_.at("m_vecVelocity[0]"),{NAN,NAN,NAN});
+            const float xy=std::hypot(velocity.x,velocity.y);
+            const int tick=Read<int>(player+offsets_.at("m_nTickBase"),-1);
+            if (health>0 && health<100000 && tick>=0 && std::isfinite(xy) && std::isfinite(velocity.z))
+                local={xy,static_cast<double>(tick),noObserverTarget,now};
+        }
+    }
+    observer_={};
+    return local;
 }
 bool Engine::ClientCommand(const char* command) const {
     if (!initialized_ || !command || (std::strcmp(command,"gameui_activate")!=0 && std::strcmp(command,"gameui_hide")!=0)) return false;

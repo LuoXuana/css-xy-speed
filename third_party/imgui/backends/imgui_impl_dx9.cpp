@@ -118,6 +118,9 @@ static void ImGui_ImplDX9_SetupRenderState(ImDrawData* draw_data)
     device->SetRenderState(D3DRS_STENCILENABLE, FALSE);
     device->SetRenderState(D3DRS_CLIPPING, TRUE);
     device->SetRenderState(D3DRS_LIGHTING, FALSE);
+    device->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
+    device->SetRenderState(D3DRS_COLORWRITEENABLE, 0x0000000F);
+    device->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, FALSE);
     device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
     device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
     device->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
@@ -130,6 +133,8 @@ static void ImGui_ImplDX9_SetupRenderState(ImDrawData* draw_data)
     device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
     device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
     device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+    device->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
+    device->SetStreamSourceFreq(0, 1);
 
     // Setup orthographic projection matrix
     // Our visible imgui space lies from draw_data->DisplayPos (top left) to draw_data->DisplayPos+data_data->DisplaySize (bottom right). DisplayPos is (0,0) for single viewport apps.
@@ -152,6 +157,15 @@ static void ImGui_ImplDX9_SetupRenderState(ImDrawData* draw_data)
         device->SetTransform(D3DTS_PROJECTION, &mat_projection);
     }
 }
+
+struct ImGui_ImplDX9_VertexDeclGuard
+{
+    IDirect3DVertexDeclaration9* Ptr = nullptr;
+    ImGui_ImplDX9_VertexDeclGuard() = default;
+    ~ImGui_ImplDX9_VertexDeclGuard() { if (Ptr) Ptr->Release(); }
+    ImGui_ImplDX9_VertexDeclGuard(const ImGui_ImplDX9_VertexDeclGuard&) = delete;
+    ImGui_ImplDX9_VertexDeclGuard& operator=(const ImGui_ImplDX9_VertexDeclGuard&) = delete;
+};
 
 // Render function.
 void ImGui_ImplDX9_RenderDrawData(ImDrawData* draw_data)
@@ -194,6 +208,27 @@ void ImGui_ImplDX9_RenderDrawData(ImDrawData* draw_data)
     device->GetTransform(D3DTS_WORLD, &last_world);
     device->GetTransform(D3DTS_VIEW, &last_view);
     device->GetTransform(D3DTS_PROJECTION, &last_projection);
+
+    // Explicitly capture states that drivers/wrappers or game pipelines rely on across draws
+    DWORD last_srgb_write = FALSE;
+    const bool has_srgb_write = SUCCEEDED(device->GetRenderState(D3DRS_SRGBWRITEENABLE, &last_srgb_write));
+    DWORD last_color_write = 0x0000000F;
+    const bool has_color_write = SUCCEEDED(device->GetRenderState(D3DRS_COLORWRITEENABLE, &last_color_write));
+    DWORD last_msaa = FALSE;
+    const bool has_msaa = SUCCEEDED(device->GetRenderState(D3DRS_MULTISAMPLEANTIALIAS, &last_msaa));
+    DWORD last_srgb_tex0 = FALSE;
+    const bool has_srgb_tex0 = SUCCEEDED(device->GetSamplerState(0, D3DSAMP_SRGBTEXTURE, &last_srgb_tex0));
+    D3DVIEWPORT9 last_viewport = {};
+    const bool has_viewport = SUCCEEDED(device->GetViewport(&last_viewport));
+    RECT last_scissor = {};
+    const bool has_scissor = SUCCEEDED(device->GetScissorRect(&last_scissor));
+    UINT last_stream0_freq = 1;
+    const bool has_stream0_freq = SUCCEEDED(device->GetStreamSourceFreq(0, &last_stream0_freq));
+    ImGui_ImplDX9_VertexDeclGuard last_vdecl;
+    if (FAILED(device->GetVertexDeclaration(&last_vdecl.Ptr)))
+        last_vdecl.Ptr = nullptr;
+    DWORD last_fvf = 0;
+    const bool has_fvf = SUCCEEDED(device->GetFVF(&last_fvf));
 
     // Allocate buffers
     CUSTOMVERTEX* vtx_dst;
@@ -291,6 +326,26 @@ void ImGui_ImplDX9_RenderDrawData(ImDrawData* draw_data)
     // Restore the DX9 state
     state_block->Apply();
     state_block->Release();
+
+    // Explicitly re-apply captured states after StateBlock & Transform restore
+    if (has_srgb_write)
+        device->SetRenderState(D3DRS_SRGBWRITEENABLE, last_srgb_write);
+    if (has_color_write)
+        device->SetRenderState(D3DRS_COLORWRITEENABLE, last_color_write);
+    if (has_msaa)
+        device->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, last_msaa);
+    if (has_srgb_tex0)
+        device->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, last_srgb_tex0);
+    if (has_viewport)
+        device->SetViewport(&last_viewport);
+    if (has_scissor)
+        device->SetScissorRect(&last_scissor);
+    if (has_stream0_freq)
+        device->SetStreamSourceFreq(0, last_stream0_freq);
+    if (last_vdecl.Ptr != nullptr)
+        device->SetVertexDeclaration(last_vdecl.Ptr);
+    else if (has_fvf && last_fvf != 0)
+        device->SetFVF(last_fvf);
 }
 
 static bool ImGui_ImplDX9_CheckFormatSupport(LPDIRECT3DDEVICE9 pDevice, D3DFORMAT format)

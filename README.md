@@ -1,51 +1,92 @@
-# CSS XY Speed
+# CSS XY Speed (`v0.2.3`)
 
-用于 **Counter-Strike: Source x64** 的客户端水平速度显示工具，面向连接高延迟服务器时，服务器速度 HUD 更新滞后的情况。
+用于 **Counter-Strike: Source x64** 的客户端水平速度显示工具，面向日常游玩、身法练习与录屏剪辑场景，并在高延迟服务器下提供本地与观战两种路径的稳定速度显示。
 
-它直接读取本地角色速度并随游戏画面绘制，不等待服务器发送 HUD 文字。显示的是客户端观测值，不是独立的服务器测量；本工具不会降低网络延迟，也不保证消除服务器纠正引起的数值跳变。当前取样位于客户端输入回调，尚未完成高延迟环境下的预测时序验证。
+自己游玩时读取本地角色物理速度；观战时切到第一人称或第三人称跟随一名玩家，HUD 根据客户端收到的连续位置与服务器模拟时间估算其水平速度。自由视角、无目标或快照超过 0.5 秒未更新时自动隐藏。
+
+## v0.2.3 修复内容
+
+- **修复开启后画面变暗、需切换分辨率才恢复的问题**：方法探测优先使用 `D3DDEVTYPE_NULLREF`（无硬件交换链创建，避免干扰运行中游戏的显示与伽马状态），在 ImGui DX9 后端显式隔离并完整保存/恢复 sRGB 写入与纹理采样、ColorWrite、MSAA、视口/裁剪与顶点声明/FVF 状态，并过滤非后备缓冲区的离屏 `EndScene` 调用。
+- **修复开启后游戏内无法按下 `X` 键的问题**：为窗口过程子类化增加互斥锁与叠加层链防递归保护，修复 `closePending` 竞态可能误重开快速拖动模式的问题，确保正常游玩及退出交互模式后所有键盘、鼠标、`WM_INPUT` 与 `X` 键（`0x58` / 扫描码 `0x2D`）消息完整转发至游戏窗口。
+
+## v0.2.2 新增特性
+
+- **黑红战术遥测风 UI 视觉升级**：重制设置面板（`Insert`）与 `F8` 快速拖动框——深曜石黑与碳黑分层表面、顶边绯红激光饰条与微光渐变、顶部实时速度遥测状态卡片（带发光状态点与模式徽章）、右上角黑红分段式 `中文 / EN` 胶囊切换、带特征色条的外观预设按钮、分区红竖标与固定底部操作栏，以及带四角战术刻度的黑红 `F8` 拖动定位框。
+
+## v0.2.1 升级特性
+
+- **中英双语界面与实时切换（默认中文）**：设置面板（`Insert`）与 `F8` 拖动提示全面支持中文与英文，默认使用中文，点击设置窗口右上角 **`中文` / `EN`** 按钮即时切换并自动保存至 `xy-speed.ini`（`Language=zh` / `en`）。界面字体在运行时自动合并 Windows 系统自带中文字体（微软雅黑等），不随包分发外部字体文件，也不影响主速度数字字体的轻量化渲染。
+
+## v0.2.0 升级特性
+
+- **游戏内可视化设置面板（`Insert`）**：支持在游戏内实时调节颜色、样式、实时程度与布局，变更经 350 ms 防抖后（或关闭设置面板／卸载时）自动写入 `xy-speed.ini`。打开面板期间可直接用左键拖动速度文字。
+- **便捷调色与 5 套预设**：提供 `Classic Legacy`、`Accel / Decel`、`Speed Tiers`、`Minimal Recording`、`High-Contrast Broadcast` 一键预设，支持 `Solid`（纯色）、`Delta`（按加减速阈值着色）与 `Threshold`（4 档速度阈值，支持离散或平滑 RGB 渐变）三种模式。
+- **视觉细节增强**：支持整体透明度、阴影（偏移／透明度／颜色）、8 向字体描边（粗细／透明度／颜色）以及圆角背景胶囊条（颜色／透明度／边距／圆角）。
+- **本地与观战实时程度调节**：新增 `LocalSmoothingMs`（本地 EMA 平滑）、`SpectatorWindowMs`（观战路程采样窗口，默认 `120 ms`，`0` 为逐包即时）与 `SpectatorSmoothingMs`（观战后置 EMA 平滑），并提供 `Legacy Raw` / `Crisp` / `Smooth` / `Cinematic` 一键响应预设。
+- **实用信息与预览**：支持峰值速度副标签（`ShowPeak` / `PeakHoldSeconds`）、紧凑加减速三角指示（`TrendIndicator`）、可选隐藏 `" u/s"` 单位（`ShowUnit`）、左／中／右水平对齐（`Alignment`）及快捷定位按钮，并在设置面板内提供不影响真实速度与峰值历史的瞬时速度预览（`Enable Preview Speed` / `Auto-Sweep Speed`）。
+- **向后兼容**：仅包含 `X`、`Y`、`FontSize`、`Decimals` 四项的旧版 `xy-speed.ini` 可无报错直接加载，未配置的新增项严格沿用 0.1.10 原版默认手感与外观；`F8` 快速拖动仅写回 `X`/`Y`，不会覆盖手改设置。
 
 ## 下载与使用
 
-从本仓库 **Releases** 下载完整 ZIP 并解压。先启动 64 位 CS:S、进入地图，再运行 `启动速度显示.cmd` 或 `Start-XYSpeed.cmd`。
+从仓库 **Releases** 下载完整 ZIP 并解压（或使用打包脚本生成的 `artifacts/CSSXYSpeed-v0.2.3/`）。先启动 64 位 CS:S 并进入地图，再运行 `启动速度显示.cmd` 或 `Start-XYSpeed.cmd`。
 
-默认显示 `1234.56 u/s`，使用平滑的系统字体。不会修改灵敏度或服务器参数。
+升级时请先切回游戏按 `F11` 卸载旧版，或退出游戏后再替换文件。保留原有 `xy-speed.ini` 即可继承旧配置。
 
-0.1.6 修复控制台和聊天框无法输入小写 `w`、`x`、`z`：仅拦截真实快捷键事件，字符消息正常转发。升级前按 F11 卸载旧版，或退出游戏后替换。
-
-按客户端物理 tick 比较水平速度，下降 **≥1 u/s** 时该 tick 显示红色；下一个物理 tick 同速、加速或下降不足 1 u/s 就恢复白色。同一 tick 的重复画面刷新不会清除颜色，也没有额外的定时红色保留。
+### 快捷键（游戏在前台时有效）
 
 | 按键 | 功能 |
 | --- | --- |
-| F8 | 打开位置调整；左键按住速度文字拖动，松开自动保存。再次按 F8 结束 |
-| Esc | 结束位置调整并返回游戏 |
-| Shift+F8 | 显示／隐藏 |
-| F9 | 重新读取 `xy-speed.ini` |
-| F11 | 卸载 DLL |
+| `Insert` | 打开／关闭游戏内可视化设置界面（可直接在画面上左键拖动速度文字） |
+| `F8` | 进入／结束快速拖动调整位置；松开左键自动仅保存 `X`/`Y` |
+| `Esc` | 关闭设置界面或位置调整并返回游戏 |
+| `Shift+F8` | 显示／隐藏速度 HUD |
+| `F9` | 重新读取 `xy-speed.ini`（设置界面打开时同时放弃未保存草稿并立即刷新） |
+| `F11` | 卸载 DLL |
 
-位置调整会打开游戏菜单释放鼠标，服务器仍继续运行，请先在安全位置站稳。切出游戏会结束调整并保留菜单。
+位置调整与设置界面会唤出游戏菜单释放鼠标；服务器仍继续运行，请先在安全位置站稳。切出游戏失焦时会自动结束编辑状态、恢复窗口消息并保留菜单。
 
-在 `xy-speed.ini` 中可修改 `X`、`Y`（相对位置，0～1）、`FontSize`（12～96）和 `Decimals`（0～2）。修改后按 F9。
+## `xy-speed.ini` 配置摘要（`[HUD]`）
 
-支持 Windows x64、CS:S build **11003710** 和 D3D9。不支持 CS2 或 32 位 CS:S。当前版本不保证适配其他客户端修改或渲染包装层，也不承诺 VAC 安全性。
+| 分类 | 配置项 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| 语言 | `Language` | `zh` | 界面语言：`zh` 中文（默认）/ `en` 英文 |
+| 布局 | `X`, `Y` | `0.50`, `0.72` | 相对屏幕位置（`0.0..1.0`） |
+| 布局 | `FontSize`, `Decimals` | `32`, `2` | 字号（`12..96`）、小数位数（`0..2`） |
+| 布局 | `Alignment`, `ShowUnit` | `0`, `1` | 对齐（`0` 居中 / `1` 左 / `2` 右）、显示 `" u/s"`（`0`/`1`） |
+| 配色 | `ColorMode`, `TextAlpha` | `1`, `1.0` | 模式（`0` 纯色 / `1` 加减速 / `2` 速度阈值）、透明度（`0.05..1.0`） |
+| 配色 | `BaseColor`, `AccelColor`, `DecelColor` | `FFFFFF`, `FFFFFF`, `FF5050` | 稳态／加速／减速 RGB 十六进制颜色 |
+| 配色 | `AccelThreshold`, `DecelThreshold` | `1.0`, `1.0` | Delta 模式触发阈值（`0..500 u/s`） |
+| 配色 | `Tier1Speed`..`Tier3Speed`, `Tier1Color`..`Tier3Color`, `ThresholdBlend` | `250`/`450`/`800`, `5CE1E6`/`7CFF6B`/`FFB84D`, `0` | Threshold 模式 3 档起点、颜色及是否平滑插值 |
+| 样式 | `ShadowEnabled`, `ShadowOffset`, `ShadowAlpha`, `ShadowColor` | `1`, `2.0`, `0.902`, `000000` | 投影开关、偏移、透明度与颜色 |
+| 样式 | `OutlineEnabled`, `OutlineThickness`, `OutlineAlpha`, `OutlineColor` | `0`, `1.0`, `0.90`, `000000` | 8 向描边开关、粗细（`1..3`）、透明度与颜色 |
+| 样式 | `BgEnabled`, `BgColor`, `BgAlpha`, `BgPaddingX`, `BgPaddingY`, `BgRounding` | `0`, `0C121C`, `0.55`, `12`, `6`, `6` | 背景胶囊条开关、颜色、透明度、边距与圆角 |
+| 平滑 | `LocalSmoothingMs`, `SpectatorWindowMs`, `SpectatorSmoothingMs` | `0.0`, `120.0`, `0.0` | 本地 EMA 平滑、观战路程窗口、观战后置 EMA（`0..500 ms`） |
+| 扩展 | `ShowPeak`, `PeakHoldSeconds`, `TrendIndicator` | `0`, `3.0`, `0` | 峰值副标签、峰值保持秒数（`0` 持续）、加减速三角指示 |
 
-## 构建
+完整默认配置见 `packaging/xy-speed.ini`。支持 Windows x64、CS:S build **11003710**、D3D9 与游戏自带的 Vulkan／DXVK 渲染路径。不支持 CS2 或 32 位 CS:S，不保证适配其他客户端修改或第三方渲染包装层，也不承诺 VAC 安全性。
+
+## 构建、测试与打包
 
 需要 Visual Studio 2022 的 C++ 桌面开发工具、Windows SDK、CMake 3.24 或更新版本。
 
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCSSXY_ALLOW_NATIVE_DEVICE_LOST_SKIP=ON -DCSSXY_DXVK_RUNTIME="E:/SteamLibrary/steamapps/common/Counter-Strike Source/bin/x64/dxvk_d3d9.dll"
 cmake --build build --config Release --parallel 2
 ctest --test-dir build -C Release --output-on-failure
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/Package.ps1
 ```
 
-构建完全使用仓库内所需的依赖源码。发布脚本仅打包 DLL、专用加载器、默认设置、启动脚本、说明和依赖许可证；不包含日志、调试符号、个人配置或构建目录。
+打包脚本 `tools/Package.ps1` 会先清理 `package/` 与对应版本的 `artifacts/CSSXYSpeed-v<version>/` 目录（不影响既有旧版本目录），仅复制发布白名单文件（`CSSXYSpeed.dll`、`xy_speed_loader.exe`、`Start-XYSpeed.ps1`、`Start-XYSpeed.cmd`、`启动速度显示.cmd`、`xy-speed.ini`、`使用说明.txt`、`LICENSE.txt`、`licenses/ImGui-LICENSE.txt`、`licenses/MinHook-LICENSE.txt`），同时生成 `artifacts/CSSXYSpeed-v<version>-win64.zip` 与 `artifacts/SHA256SUMS.txt`；严格排除 `.pdb`、`.log`、`.obj`、`build/` 与用户配置。
 
 ## 实现与验证范围
 
-水平速度为 `sqrt(vx² + vy²)`，单位为游戏单位／秒，忽略垂直速度。客户端输入回调用于读取角色状态；D3D9 用于绘制。正常显示不修改移动输入。调整模式仅通过游戏菜单释放鼠标并处理编辑点击。
+水平速度为 `sqrt(vx² + vy²)`，单位为游戏单位／秒，忽略垂直速度。客户端输入回调仅以只读方式读取角色状态；绘制使用当前运行时提供的 D3D9 COM 接口。在 Vulkan 模式下，仅探测游戏已加载的 `dxvk_d3d9.dll`；在普通模式下使用系统 `d3d9.dll`，不替换游戏渲染器或安装额外 Vulkan 包。正常显示时不安装窗口消息子类、不修改移动输入；仅在 `Insert`／`F8` 交互期间临时安装 `WindowProc` 并将输入通过线程安全队列转发给 ImGui，退出、失焦、按 `Esc` 或 `F11` 卸载时立即还原。
 
-包含独立隐藏窗口测试，覆盖输入转发、编辑期间拦截、失焦恢复、卸载恢复、位置保存和字体加载。实际游戏显示及高延迟下的实时性仍需验证，测试通过不代表反作弊兼容性保证。
+自动化测试包含：
+- `xy_speed_logic`：覆盖 `hud_config`、`hud_style`（色值解析/格式、3 种配色模式、4 档线性插值、5 套预设）与 `speed_processor`（本地/观战 EMA 平滑、不连续重置、峰值追踪）。
+- `xy_speed_observer`：覆盖观战位置累积、可配置 `windowSeconds`（`0.0` / `0.06` / `0.12` / `0.30`）与异常/过期处理。
+- `xy_speed_window`：覆盖隐藏窗口下的 `Insert`/`F8`/`Shift+F8`/`F9`/`F11` 热键、线程安全输入队列转发与拦截、失焦/Esc/卸载恢复、旧版 4 键与全字段 INI 兼容及设置 UI 帧构建。
+- `xy_speed_render_d3d9` / `xy_speed_render_dxvk` / `xy_speed_render_dxvk_ex`：真实设备像素输出验证（含自定义配色/描边/背景条、设置窗口打开下经历 `Reset`/`ResetEx` 及完整资源释放）；当指定 `-DCSSXY_ALLOW_NATIVE_DEVICE_LOST_SKIP=ON` 且所有适配器原生 HAL 设备创建均因虚拟/不可用显示会话失败时，`xy_speed_render_d3d9` 会明确标记为跳过（exit 77），`xy_speed_render_dxvk` 与 `xy_speed_render_dxvk_ex` 保持强制验证。
 
 ## 依赖与许可证
 
