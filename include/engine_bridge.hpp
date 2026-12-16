@@ -30,7 +30,7 @@ private:
     SpeedReading cached_{};
     double windowStart_{}, lastMovement_{}, distance_{};
 };
-// CS:S x64 build 11003710 input ABI. The HUD never writes these fields.
+// CS:S x64 build 11345315 / 11003710 input ABI. The HUD never writes these fields.
 struct UserCmd {
     void* vptr; int commandNumber,tickCount; Vec3 angles;
     float forward,side,up; std::uint32_t buttons; std::uint8_t impulse,pad[3];

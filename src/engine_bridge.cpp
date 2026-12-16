@@ -95,12 +95,16 @@ bool Engine::Initialize(std::string& error) {
         error="CS:S client module is not available"; return false;
     }
     const auto steamInfo=std::filesystem::path(clientPath).parent_path().parent_path().parent_path()/"steam.inf";
-    std::ifstream info(steamInfo); std::string line; bool supported=false;
+    std::ifstream info(steamInfo); std::string line, patch; bool supported=false;
     while (std::getline(info,line)) if (line.rfind("PatchVersion=",0)==0) {
         if (!line.empty() && line.back()=='\r') line.pop_back();
-        supported=line.substr(13)=="11003710"; break;
+        patch=line.substr(13);
+        supported=(patch=="11345315" || patch=="11003710"); break;
     }
-    if (!supported) { error="Unsupported CS:S build; expected 11003710"; return false; }
+    if (!supported) {
+        error="Unsupported CS:S build ("+(patch.empty()?"unknown":patch)+"); supported: 11345315, 11003710";
+        return false;
+    }
     client_=Interface(L"client.dll","VClient017");
     entities_=Interface(L"client.dll","VClientEntityList003");
     engine_=Interface(L"engine.dll","VEngineClient014");

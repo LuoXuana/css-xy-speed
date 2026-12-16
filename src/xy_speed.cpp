@@ -21,7 +21,7 @@
 #include <string>
 
 #ifndef CSSXY_VERSION_STRING
-#define CSSXY_VERSION_STRING "0.2.3"
+#define CSSXY_VERSION_STRING "0.2.4"
 #endif
 
 namespace {
