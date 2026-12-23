@@ -1,8 +1,12 @@
-# CSS XY Speed (`v0.2.4`)
+# CSS XY Speed (`v0.2.5`)
 
 用于 **Counter-Strike: Source x64** 的客户端水平速度显示工具，面向日常游玩、身法练习与录屏剪辑场景，并在高延迟服务器下提供本地与观战两种路径的稳定速度显示。
 
 自己游玩时读取本地角色物理速度；观战时切到第一人称或第三人称跟随一名玩家，HUD 根据客户端收到的连续位置与服务器模拟时间估算其水平速度。自由视角、无目标或快照超过 0.5 秒未更新时自动隐藏。
+
+## v0.2.5 修复内容
+
+- **修复开启 RTSS 等第三方叠加层时，在 `-vulkan`（DXVK）模式下注入导致游戏闪退的问题**：在 Vulkan/DXVK 路径下改为优先扫描内存中 `dxvk_d3d9.dll` 的 C++ RTTI 虚表（`N4dxvk12D3D9DeviceExE`）直接获取 `Reset` / `EndScene` / `ResetEx` 地址，彻底不再于运行中的游戏进程内额外创建临时 Vulkan 设备与交换链，避免与 `RTSSHooks64` + `SteamOverlayVulkanLayer64` 在 `vkGetSwapchainImagesKHR` 上冲突闪退（仅在无 RTTI 环境下安全回退旧探针），同时加快注入就绪速度。
 
 ## v0.2.4 适配更新
 
@@ -32,7 +36,7 @@
 
 ## 下载与使用
 
-从仓库 **Releases** 下载完整 ZIP 并解压（或使用打包脚本生成的 `artifacts/CSSXYSpeed-v0.2.4/`）。先启动 64 位 CS:S 并进入地图，再运行 `启动速度显示.cmd` 或 `Start-XYSpeed.cmd`。
+从仓库 **Releases** 下载完整 ZIP 并解压（或使用打包脚本生成的 `artifacts/CSSXYSpeed-v0.2.5/`）。先启动 64 位 CS:S 并进入地图，再运行 `启动速度显示.cmd` 或 `Start-XYSpeed.cmd`。
 
 升级时请先切回游戏按 `F11` 卸载旧版，或退出游戏后再替换文件。保留原有 `xy-speed.ini` 即可继承旧配置。
 

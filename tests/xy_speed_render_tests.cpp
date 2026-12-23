@@ -239,22 +239,27 @@ void VerifyDesktopGammaRampUnchanged(const GammaRampSnapshot& before, const char
 void VerifyProbeDeviceNonInterference(IDirect3DDevice9* liveDevice) {
     const auto gammaBefore = CaptureDesktopGammaRamp();
     Require(FindD3DMethods(renderRuntime), "FindD3DMethods succeeds while live device exists");
-    Require(lastProbeDeviceType == D3DDEVTYPE_NULLREF,
-        "FindD3DMethods probes via D3DDEVTYPE_NULLREF without creating a hardware swapchain");
+    if (renderRuntime.vulkan) {
+        Require(lastProbeMethod == ProbeMethod::DxvkRtti,
+            "FindD3DMethods resolves DXVK methods via RTTI without creating a second Vulkan swapchain");
+    } else {
+        Require(lastProbeMethod == ProbeMethod::DeviceProbe && lastProbeDeviceType == D3DDEVTYPE_NULLREF,
+            "FindD3DMethods probes native D3D9 via D3DDEVTYPE_NULLREF without creating a hardware swapchain");
+    }
     VerifyDesktopGammaRampUnchanged(gammaBefore,
-        "NULLREF probe leaves desktop GDI gamma ramp unchanged");
+        "Method discovery leaves desktop GDI gamma ramp unchanged");
     Require(liveDevice->TestCooperativeLevel() == S_OK,
-        "NULLREF probe leaves live device cooperative level S_OK");
+        "Method discovery leaves live device cooperative level S_OK");
     const auto table = *reinterpret_cast<void***>(liveDevice);
     Require(table[42] == endTarget && table[16] == resetTarget,
-        "NULLREF probe Reset/EndScene match live device vtable");
+        "Discovered Reset/EndScene match live device vtable");
     IDirect3DDevice9Ex* exDeviceRaw{};
     if (SUCCEEDED(liveDevice->QueryInterface(__uuidof(IDirect3DDevice9Ex), reinterpret_cast<void**>(&exDeviceRaw))) &&
         exDeviceRaw) {
         Com<IDirect3DDevice9Ex> exDevice(exDeviceRaw);
         const auto exTable = *reinterpret_cast<void***>(exDevice.get());
         Require(resetExTarget && exTable[132] == resetExTarget,
-            "NULLREF probe ResetEx matches live extended device vtable");
+            "Discovered ResetEx matches live extended device vtable");
     }
 }
 
@@ -605,8 +610,13 @@ int wmain(int argc,wchar_t** argv) {
         renderRuntime={module,vulkan};
         const auto preDeviceGamma = CaptureDesktopGammaRamp();
         Require(FindD3DMethods(renderRuntime),"probe selected runtime's device methods");
-        Require(lastProbeDeviceType == D3DDEVTYPE_NULLREF,
-            "initial FindD3DMethods selects D3DDEVTYPE_NULLREF");
+        if (vulkan) {
+            Require(lastProbeMethod == ProbeMethod::DxvkRtti,
+                "initial DXVK FindD3DMethods uses RTTI without creating a probe Vulkan device");
+        } else {
+            Require(lastProbeMethod == ProbeMethod::DeviceProbe && lastProbeDeviceType == D3DDEVTYPE_NULLREF,
+                "initial native D3D9 FindD3DMethods selects D3DDEVTYPE_NULLREF");
+        }
         VerifyDesktopGammaRampUnchanged(preDeviceGamma,
             "initial FindD3DMethods leaves desktop GDI gamma ramp unchanged");
         Require(RuntimeMethod(endTarget,module) && RuntimeMethod(resetTarget,module),"methods belong to selected runtime");

@@ -5,7 +5,7 @@
 #include <cstdio>
 
 #ifndef CSSXY_VERSION_STRING
-#define CSSXY_VERSION_STRING "0.2.4"
+#define CSSXY_VERSION_STRING "0.2.5"
 #endif
 
 namespace cssxy {

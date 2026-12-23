@@ -13,15 +13,17 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #ifndef CSSXY_VERSION_STRING
-#define CSSXY_VERSION_STRING "0.2.4"
+#define CSSXY_VERSION_STRING "0.2.5"
 #endif
 
 namespace {
@@ -49,7 +51,14 @@ RenderRuntime SelectRuntime(HMODULE shaderVk, HMODULE dxvk, HMODULE d3d9) {
     return shaderVk ? RenderRuntime{dxvk, true} : RenderRuntime{d3d9, false};
 }
 
+enum class ProbeMethod : int {
+    None = 0,
+    DxvkRtti = 1,
+    DeviceProbe = 2,
+};
+
 RenderRuntime renderRuntime;
+ProbeMethod lastProbeMethod{ProbeMethod::None};
 D3DDEVTYPE lastProbeDeviceType{D3DDEVTYPE_FORCE_DWORD};
 HMODULE selfModule{};
 std::filesystem::path directory;
@@ -991,12 +1000,165 @@ bool RuntimeMethod(void* address, HMODULE runtime) {
         flags == PAGE_EXECUTE_READWRITE || flags == PAGE_EXECUTE_WRITECOPY;
 }
 
+bool FindDxvkMethodsFromRtti(HMODULE runtime) {
+    if (!runtime) return false;
+    MEMORY_BASIC_INFORMATION headerMem{};
+    if (VirtualQuery(runtime, &headerMem, sizeof(headerMem)) != sizeof(headerMem) ||
+        headerMem.State != MEM_COMMIT || headerMem.Type != MEM_IMAGE ||
+        headerMem.AllocationBase != runtime ||
+        (headerMem.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+        headerMem.RegionSize < sizeof(IMAGE_DOS_HEADER)) {
+        return false;
+    }
+    const auto base = reinterpret_cast<const unsigned char*>(runtime);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return false;
+    const auto ntOffset = static_cast<std::size_t>(dos->e_lfanew);
+    if (ntOffset + sizeof(IMAGE_NT_HEADERS64) > headerMem.RegionSize) return false;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + ntOffset);
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        return false;
+    }
+    const std::size_t imageSize = nt->OptionalHeader.SizeOfImage;
+    if (imageSize < ntOffset + sizeof(IMAGE_NT_HEADERS64)) return false;
+    const auto* sections = IMAGE_FIRST_SECTION(nt);
+    const std::size_t sectionCount = nt->FileHeader.NumberOfSections;
+    if (reinterpret_cast<const unsigned char*>(sections + sectionCount) > base + headerMem.RegionSize) {
+        return false;
+    }
+
+    struct ModuleRange {
+        const unsigned char* begin{};
+        std::size_t size{};
+    };
+    std::vector<ModuleRange> dataRanges;
+    for (std::size_t i = 0; i < sectionCount; ++i) {
+        const auto& sec = sections[i];
+        if ((sec.Characteristics & IMAGE_SCN_MEM_READ) == 0 ||
+            (sec.Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0) {
+            continue;
+        }
+        const std::size_t rawSize = sec.Misc.VirtualSize ? sec.Misc.VirtualSize : sec.SizeOfRawData;
+        if (rawSize == 0 || sec.VirtualAddress >= imageSize) continue;
+        const std::size_t clampedSize = std::min<std::size_t>(rawSize, imageSize - sec.VirtualAddress);
+        std::size_t cursor = sec.VirtualAddress;
+        const std::size_t sectionEnd = sec.VirtualAddress + clampedSize;
+        while (cursor < sectionEnd) {
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (VirtualQuery(base + cursor, &mbi, sizeof(mbi)) != sizeof(mbi) ||
+                mbi.RegionSize == 0) {
+                break;
+            }
+            const auto regionStart = static_cast<std::size_t>(
+                reinterpret_cast<const unsigned char*>(mbi.BaseAddress) - base);
+            const std::size_t regionEnd = std::min(sectionEnd, regionStart + mbi.RegionSize);
+            if (regionEnd <= cursor) break;
+            if (mbi.State == MEM_COMMIT && mbi.Type == MEM_IMAGE && mbi.AllocationBase == runtime &&
+                !(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
+                dataRanges.push_back({base + cursor, regionEnd - cursor});
+            }
+            cursor = regionEnd;
+        }
+    }
+    if (dataRanges.empty()) return false;
+
+    // Locate Itanium C++ ABI typeinfo name for dxvk::D3D9DeviceEx.
+    // Avoids calling Direct3DCreate9Ex/CreateDeviceEx while another Vulkan
+    // overlay chain (e.g. RTSS + SteamOverlayVulkanLayer64) is active.
+    constexpr char kTypeName[] = "N4dxvk12D3D9DeviceExE";
+    constexpr std::size_t kTypeNameLen = sizeof(kTypeName) - 1;
+    std::vector<const void*> nameCandidates;
+    for (const auto& range : dataRanges) {
+        if (range.size < kTypeNameLen + 1) continue;
+        for (std::size_t pos = 0; pos + kTypeNameLen < range.size; ++pos) {
+            if (range.begin[pos] != 'N') continue;
+            if (std::memcmp(range.begin + pos, kTypeName, kTypeNameLen + 1) != 0) continue;
+            if (pos == 0 || range.begin[pos - 1] == '\0') {
+                nameCandidates.push_back(range.begin + pos);
+            } else if (range.begin[pos - 1] == '*' && (pos == 1 || range.begin[pos - 2] == '\0')) {
+                nameCandidates.push_back(range.begin + pos - 1);
+            }
+        }
+    }
+    if (nameCandidates.empty()) return false;
+
+    std::vector<const void*> typeInfoCandidates;
+    for (const auto& range : dataRanges) {
+        const auto startAddr = reinterpret_cast<std::uintptr_t>(range.begin);
+        const std::size_t alignPad = (alignof(void*) - (startAddr % alignof(void*))) % alignof(void*);
+        for (std::size_t off = alignPad + sizeof(void*); off + sizeof(void*) <= range.size; off += sizeof(void*)) {
+            const void* ptr{};
+            std::memcpy(&ptr, range.begin + off, sizeof(ptr));
+            if (std::find(nameCandidates.begin(), nameCandidates.end(), ptr) == nameCandidates.end()) continue;
+            const void* tiVtable{};
+            std::memcpy(&tiVtable, range.begin + off - sizeof(void*), sizeof(tiVtable));
+            if (tiVtable != nullptr) {
+                typeInfoCandidates.push_back(range.begin + off - sizeof(void*));
+            }
+        }
+    }
+    if (typeInfoCandidates.empty()) return false;
+
+    constexpr std::size_t kMinVtableSlots = 133; // IUnknown + IDirect3DDevice9 (119) + IDirect3DDevice9Ex (14)
+    void* foundReset{};
+    void* foundEnd{};
+    void* foundResetEx{};
+    bool foundAny = false;
+    for (const auto& range : dataRanges) {
+        const auto startAddr = reinterpret_cast<std::uintptr_t>(range.begin);
+        const std::size_t alignPad = (alignof(void*) - (startAddr % alignof(void*))) % alignof(void*);
+        const std::size_t minNeeded = sizeof(void*) + kMinVtableSlots * sizeof(void*);
+        if (range.size < alignPad + sizeof(void*) + minNeeded) continue;
+        for (std::size_t off = alignPad + sizeof(void*); off + minNeeded <= range.size; off += sizeof(void*)) {
+            const void* tiPtr{};
+            std::memcpy(&tiPtr, range.begin + off, sizeof(tiPtr));
+            if (std::find(typeInfoCandidates.begin(), typeInfoCandidates.end(), tiPtr) == typeInfoCandidates.end()) {
+                continue;
+            }
+            std::intptr_t offsetToTop{};
+            std::memcpy(&offsetToTop, range.begin + off - sizeof(void*), sizeof(offsetToTop));
+            if (offsetToTop != 0) continue;
+
+            const auto* table = reinterpret_cast<void* const*>(range.begin + off + sizeof(void*));
+            bool allValid = true;
+            for (std::size_t slot = 0; slot < kMinVtableSlots; ++slot) {
+                if (!RuntimeMethod(table[slot], runtime)) {
+                    allValid = false;
+                    break;
+                }
+            }
+            if (!allValid) continue;
+            if (table[16] == table[42] || table[16] == table[132] || table[42] == table[132]) continue;
+
+            if (foundAny &&
+                (foundReset != table[16] || foundEnd != table[42] || foundResetEx != table[132])) {
+                return false; // Ambiguous vtables; fall back to device probe.
+            }
+            foundReset = table[16];
+            foundEnd = table[42];
+            foundResetEx = table[132];
+            foundAny = true;
+        }
+    }
+    if (!foundAny) return false;
+    resetTarget = foundReset;
+    endTarget = foundEnd;
+    resetExTarget = foundResetEx;
+    lastProbeMethod = ProbeMethod::DxvkRtti;
+    return true;
+}
+
 bool FindD3DMethods(RenderRuntime runtime) {
     endTarget = nullptr;
     resetTarget = nullptr;
     resetExTarget = nullptr;
+    lastProbeMethod = ProbeMethod::None;
     lastProbeDeviceType = D3DDEVTYPE_FORCE_DWORD;
     if (!runtime.module) return false;
+    if (runtime.vulkan && FindDxvkMethodsFromRtti(runtime.module)) {
+        return true;
+    }
     using CreateFn = IDirect3D9*(WINAPI*)(UINT);
     using CreateExFn = HRESULT(WINAPI*)(UINT, IDirect3D9Ex**);
     const auto create = reinterpret_cast<CreateFn>(GetProcAddress(runtime.module, "Direct3DCreate9"));
@@ -1082,6 +1244,7 @@ bool FindD3DMethods(RenderRuntime runtime) {
                     const bool valid = accept(device);
                     device->Release();
                     if (valid) {
+                        lastProbeMethod = ProbeMethod::DeviceProbe;
                         lastProbeDeviceType = attempt.type;
                         break;
                     }
@@ -1103,6 +1266,7 @@ bool FindD3DMethods(RenderRuntime runtime) {
                     const bool valid = accept(device);
                     device->Release();
                     if (valid) {
+                        lastProbeMethod = ProbeMethod::DeviceProbe;
                         lastProbeDeviceType = attempt.type;
                         break;
                     }
@@ -1216,7 +1380,13 @@ DWORD WINAPI Worker(void*) {
         renderRuntime = SelectRuntime(GetModuleHandleW(L"shaderapivk.dll"),
             GetModuleHandleW(L"dxvk_d3d9.dll"), GetModuleHandleW(L"d3d9.dll"));
         Log(std::string("Render backend: ") + renderRuntime.Name());
-        ready = FindD3DMethods(renderRuntime) &&
+        const bool methodsFound = FindD3DMethods(renderRuntime);
+        if (methodsFound) {
+            Log(lastProbeMethod == ProbeMethod::DxvkRtti
+                ? "DXVK methods resolved via RTTI (zero probe Vulkan device/swapchain created)"
+                : "D3D9 methods resolved via hidden probe device");
+        }
+        ready = methodsFound &&
             CreateHook(moveTarget, reinterpret_cast<void*>(&OnMove), reinterpret_cast<void**>(&originalMove), moveCreated) &&
             CreateHook(resetTarget, reinterpret_cast<void*>(&OnReset), reinterpret_cast<void**>(&originalReset), resetCreated) &&
             CreateHook(endTarget, reinterpret_cast<void*>(&OnEndScene), reinterpret_cast<void**>(&originalEndScene), endCreated) &&
